@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "carla_adapter"
+version = "0.1.0"
+description = "HTTP and WebSocket adapter for CARLA simulator"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.110,<1", "uvicorn[standard]>=0.27,<1", "pydantic>=2,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+carla_adapter = "carla_adapter.engine:main"
+demo_controller = "carla_adapter.demo_controller:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
