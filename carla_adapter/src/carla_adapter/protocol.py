@@ -11,7 +11,7 @@ import struct
 from dataclasses import dataclass
 
 STATE = struct.Struct('<8d')
-COMMAND = struct.Struct('<5d')
+COMMAND = struct.Struct('<4d')
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,6 @@ class Control:
     throttle: float
     steer: float
     brake: float
-    reverse: float
 
 
 def encode_state(frame: int, sim_time: float, x: float, y: float,
@@ -38,17 +37,17 @@ def decode_state(packet: bytes) -> tuple[float, ...]:
 def encode_command(frame: int, control: Control) -> bytes:
     if frame < 0 or frame > 2**53:
         raise ValueError('Invalid frame')
-    return COMMAND.pack(frame, control.throttle, control.steer, control.brake, control.reverse)
+    return COMMAND.pack(frame, control.throttle, control.steer, control.brake)
 
 
 def decode_command(packet: bytes, expected_frame: int) -> Control | None:
     if len(packet) != COMMAND.size:
         return None
-    frame, throttle, steer, brake, reverse = COMMAND.unpack(packet)
+    frame, throttle, steer, brake = COMMAND.unpack(packet)
     if not (math.isfinite(frame) and frame == expected_frame):
         return None
     if not all(map(math.isfinite, (throttle, steer, brake))):
         return None
-    if not (0 <= throttle <= 1 and -1 <= steer <= 1 and 0 <= brake <= 1 and 0 <= reverse <= 1):
+    if not (0 <= throttle <= 1 and -1 <= steer <= 1 and 0 <= brake <= 1):
         return None
-    return Control(throttle, steer, brake, reverse)
+    return Control(throttle, steer, brake)

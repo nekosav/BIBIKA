@@ -1,185 +1,176 @@
-"""The sole owner of CARLA synchronous ticks and VehicleControl."""
+"""Sole CARLA tick and vehicle command owner. REST never touches vehicle control."""
 from __future__ import annotations
 
-import argparse
 import math
 import socket
+import threading
 import time
 from dataclasses import dataclass
+from typing import Any
 
+from .config import Config
 from .protocol import Control, decode_command, encode_state
+from .map_graph import make_map_cache
 
 
 @dataclass
-class Config:
-    host: str = '127.0.0.1'
-    carla_port: int = 2000
-    state_host: str = '127.0.0.1'
-    state_port: int = 25000
-    control_host: str = '127.0.0.1'
-    control_port: int = 25001
-    dt: float = 0.05
-    controller_timeout: float = 5.0
-    actor_id: int | None = None
-    blueprint: str = 'vehicle.tesla.model3'
-    max_steps: int = 0
+class Shared:
+    """Atomic immutable snapshots for API readers."""
+    def __post_init__(self):
+        self.lock = threading.Lock()
+        self.state: dict | None = None
+        self.status: dict = {'running': False, 'controller_connected': False}
+        self.topology: dict | None = None
+        self.opendrive: str | None = None
+
+    def publish(self, state: dict, connected: bool):
+        with self.lock:
+            self.state = state
+            self.status = {'running': True, 'controller_connected': connected,
+                           'frame': state['frame'], 'actor_id': state['actor_id']}
+
+    def finish(self):
+        with self.lock:
+            self.status = {**self.status, 'running': False, 'controller_connected': False}
 
 
-def get_state(actor, snapshot) -> bytes:
-    transform = actor.get_transform()
+def safe_brake(actor, carla):
+    actor.apply_control(carla.VehicleControl(throttle=0, steer=0, brake=1))
+
+
+def snapshot_state(actor, snapshot, connected: bool):
+    tf = actor.get_transform()
     vel = actor.get_velocity()
-    return encode_state(
-        snapshot.frame, snapshot.timestamp.elapsed_seconds,
-        transform.location.x, transform.location.y,
-        math.radians(transform.rotation.yaw),
-        vel.x, vel.y, math.hypot(vel.x, vel.y),
-    )
+    acc = actor.get_acceleration()
+    cmd = actor.get_control()
+    speed = math.sqrt(vel.x**2 + vel.y**2 + vel.z**2)
+    state = {
+        'actor_id': actor.id, 'frame': snapshot.frame,
+        'sim_time': snapshot.timestamp.elapsed_seconds, 'wall_time': time.time(),
+        'position': {'x': tf.location.x, 'y': tf.location.y, 'z': tf.location.z},
+        'rotation': {'pitch': tf.rotation.pitch, 'yaw': tf.rotation.yaw, 'roll': tf.rotation.roll},
+        'velocity': {'x': vel.x, 'y': vel.y, 'z': vel.z},
+        'acceleration': {'x': acc.x, 'y': acc.y, 'z': acc.z},
+        'speed_mps': speed,
+        'control': {'throttle': cmd.throttle, 'steer': cmd.steer, 'brake': cmd.brake},
+        'controller_connected': connected,
+    }
+    state_packet = encode_state(snapshot.frame, snapshot.timestamp.elapsed_seconds,
+                                tf.location.x, tf.location.y, math.radians(tf.rotation.yaw),
+                                vel.x, vel.y, math.hypot(vel.x, vel.y))
+    return state, state_packet
 
 
-def apply(actor, carla, cmd: Control):
-    actor.apply_control(carla.VehicleControl(
-        throttle=cmd.throttle, steer=cmd.steer, brake=cmd.brake, reverse=bool(cmd.reverse),
-    ))
-
-
-def brake(actor, carla):
-    apply(actor, carla, Control(0.0, 0.0, 1.0, 0.0))
-
-
-def run(config: Config):
-    import carla  # Keep protocol tests independent of CARLA installation.
-
-    if not (0.001 <= config.dt <= 0.1):
-        raise ValueError('dt must be between 0.001 and 0.1 seconds')
-    if config.controller_timeout <= 0:
-        raise ValueError('controller timeout must be positive')
-
-    client = carla.Client(config.host, config.carla_port)
-    client.set_timeout(15.0)
+def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
+    import carla
+    client = carla.Client(cfg.carla_host, cfg.carla_port)
+    client.set_timeout(cfg.carla_timeout)
     world = client.get_world()
     previous = world.get_settings()
     if previous.synchronous_mode:
-        raise RuntimeError('World already synchronous: another process may own tick(). Stop it first.')
-
-    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        raise RuntimeError('World is already synchronous; stop the other tick owner first')
     actor = None
     owned = False
-    changed_settings = False
+    changed = False
+    tx = rx = None
     try:
-        rx.bind((config.control_host, config.control_port))
-        # We receive only from localhost in this first version; bind accordingly.
+        if cfg.controller_mode != 'disabled':
+            tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            rx.bind((cfg.control_bind_host, cfg.control_port))
         settings = world.get_settings()
         settings.synchronous_mode = True
-        settings.fixed_delta_seconds = config.dt
+        settings.fixed_delta_seconds = cfg.dt
         settings.substepping = True
         settings.max_substep_delta_time = 0.01
         settings.max_substeps = 10
         world.apply_settings(settings)
-        changed_settings = True
+        changed = True
 
-        if config.actor_id is not None:
-            actor = world.get_actor(config.actor_id)
+        if cfg.actor_id is not None:
+            actor = world.get_actor(cfg.actor_id)
             if actor is None or not actor.type_id.startswith('vehicle.'):
-                raise RuntimeError('Specified --actor-id is not a vehicle')
+                raise RuntimeError('Configured actor_id is not an existing vehicle')
         else:
-            bp = world.get_blueprint_library().find(config.blueprint)
-            for transform in world.get_map().get_spawn_points():
-                actor = world.try_spawn_actor(bp, transform)
+            blueprint = world.get_blueprint_library().find(cfg.blueprint)
+            for spawn in world.get_map().get_spawn_points():
+                actor = world.try_spawn_actor(blueprint, spawn)
                 if actor is not None:
                     owned = True
                     break
             if actor is None:
-                raise RuntimeError('Could not spawn a vehicle')
+                raise RuntimeError('Could not spawn vehicle')
         actor.set_autopilot(False)
-        brake(actor, carla)
-        frame = world.tick(seconds=15.0)
+        safe_brake(actor, carla)
+        shared.topology, shared.opendrive = make_map_cache(world, cfg.topology_resolution)
+        frame = world.tick(seconds=cfg.carla_timeout)
         snapshot = world.get_snapshot()
         if snapshot.frame != frame:
-            raise RuntimeError('Snapshot frame mismatch')
-        print(f'CARLA connected; vehicle={actor.id}; dt={config.dt}s; frame={frame}', flush=True)
-        print(f'UDP: state -> {config.state_host}:{config.state_port}; '
-              f'command <- {config.control_host}:{config.control_port}', flush=True)
-
+            raise RuntimeError('CARLA frame mismatch')
+        print(f'Vehicle {actor.id}; synchronous dt={cfg.dt}; mode={cfg.controller_mode}', flush=True)
+        connected = False
         steps = 0
-        next_tick_at = time.monotonic()
-        while config.max_steps == 0 or steps < config.max_steps:
-            expected = snapshot.frame
-            tx.sendto(get_state(actor, snapshot), (config.state_host, config.state_port))
-            deadline = time.monotonic() + config.controller_timeout
+        while not stop.is_set() and (cfg.max_steps == 0 or steps < cfg.max_steps):
+            state, packet = snapshot_state(actor, snapshot, connected)
+            shared.publish(state, connected)
             command = None
-            while command is None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f'No valid controller command for frame {expected}')
-                rx.settimeout(remaining)
-                try:
-                    packet, source = rx.recvfrom(2048)
-                except socket.timeout as exc:
-                    raise TimeoutError(f'Controller timeout at frame {expected}') from exc
-                # Ignore unexpected peers. For remote Simulink, configure explicit firewall / auth.
-                if source[0] != config.state_host:
-                    continue
-                command = decode_command(packet, expected)
-
-            apply(actor, carla, command)
-            next_tick_at += config.dt
-            remaining = next_tick_at - time.monotonic()
-            if remaining > 0:
-                time.sleep(remaining)
+            if tx is not None:
+                tx.sendto(packet, (cfg.state_host, cfg.state_port))
+                # Optional mode allows live attach. Once connected, missing replies cause
+                # safe braking and detach instead of stopping the entire simulation.
+                wait = cfg.controller_timeout if (connected or cfg.controller_mode == 'required') else cfg.disconnected_wait
+                deadline = time.monotonic() + wait
+                while not stop.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    rx.settimeout(min(remaining, 0.1))
+                    try:
+                        data, addr = rx.recvfrom(2048)
+                    except socket.timeout:
+                        continue
+                    if addr[0] != cfg.state_host:
+                        continue
+                    command = decode_command(data, snapshot.frame)
+                    if command is not None:
+                        connected = True
+                        break
+                if command is None:
+                    if cfg.controller_mode == 'required':
+                        raise TimeoutError(f'Controller timeout at frame {snapshot.frame}')
+                    connected = False
+            if command is None:
+                safe_brake(actor, carla)
             else:
-                next_tick_at = time.monotonic()
-            frame = world.tick(seconds=15.0)
+                actor.apply_control(carla.VehicleControl(
+                    throttle=command.throttle, steer=command.steer, brake=command.brake))
+            if stop.is_set():
+                break
+            frame = world.tick(seconds=cfg.carla_timeout)
             snapshot = world.get_snapshot()
             if snapshot.frame != frame:
-                raise RuntimeError('Snapshot frame mismatch')
+                raise RuntimeError('CARLA frame mismatch')
             steps += 1
-            if steps % 20 == 0:
-                print(f'steps={steps} frame={frame} sim_t={snapshot.timestamp.elapsed_seconds:.2f}', flush=True)
     finally:
+        shared.finish()
         if actor is not None and actor.is_alive:
             try:
-                brake(actor, carla)
-                if changed_settings:
-                    # Commit brake to simulation even if the controller has disconnected.
-                    world.tick(seconds=5.0)
+                safe_brake(actor, carla)
+                if changed:
+                    world.tick(seconds=cfg.carla_timeout)
             except Exception as exc:
-                print(f'Could not commit final brake: {exc}', flush=True)
-        if changed_settings:
+                print(f'Final brake failed: {exc}', flush=True)
+        if changed:
             try:
                 world.apply_settings(previous)
             except Exception as exc:
-                print(f'Could not restore world settings: {exc}', flush=True)
+                print(f'Could not restore settings: {exc}', flush=True)
         if owned and actor is not None:
             try:
                 actor.destroy()
             except Exception as exc:
-                print(f'Could not destroy spawned vehicle: {exc}', flush=True)
-        rx.close()
-        tx.close()
-
-
-def main():
-    parser = argparse.ArgumentParser(description='CARLA synchronous controller bridge')
-    parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--carla-port', type=int, default=2000)
-    parser.add_argument('--state-host', default='127.0.0.1')
-    parser.add_argument('--state-port', type=int, default=25000)
-    parser.add_argument('--control-host', default='127.0.0.1')
-    parser.add_argument('--control-port', type=int, default=25001)
-    parser.add_argument('--dt', type=float, default=0.05)
-    parser.add_argument('--controller-timeout', type=float, default=5.0)
-    parser.add_argument('--actor-id', type=int)
-    parser.add_argument('--blueprint', default='vehicle.tesla.model3')
-    parser.add_argument('--max-steps', type=int, default=0)
-    args = parser.parse_args()
-    try:
-        run(Config(**vars(args)))
-    except KeyboardInterrupt:
-        print('Stopped by user')
-    except (RuntimeError, TimeoutError) as exc:
-        parser.exit(1, f'Adapter stopped: {exc}\n')
-
-
-if __name__ == '__main__':
-    main()
+                print(f'Could not destroy actor: {exc}', flush=True)
+        if rx is not None:
+            rx.close()
+        if tx is not None:
+            tx.close()
