@@ -1,63 +1,81 @@
-# Dispatch MVP
+# Dispatch — A* prototype (Go + Canvas)
 
-Go HTTP service + browser Canvas map viewer for CARLA adapter.
+Используется существующий CARLA Adapter:
 
-## Run
+- `GET /map/topology`: `nodes` (`id`, `x`, `y`, ...) и `edges` (`id`, `from`, `to`, `type`, `length`, `points`)
+- `GET /vehicle/state`: положение и ориентация автомобиля
+- `GET /map/opendrive`: XML OpenDRIVE (проксируется без преобразования)
 
-Requires Go 1.22+ and running CARLA Python adapter:
+## Запуск
 
 ```bash
-CARLA_ADAPTER_URL=http://127.0.0.1:8000 go run .
+export CARLA_ADAPTER_URL=http://127.0.0.1:8000
+cd dispatch-astar
+go run .
 ```
 
-Open http://localhost:8080/web/ . Override server bind address with `DISPATCH_ADDR=:8081`.
+Откройте `http://localhost:8080/web/`.
 
-## API
+Нажмите **Выбрать старт** и кликните на карте, затем **Выбрать финиш** и кликните ещё раз. Система привязывает клики к ближайшим **узлам**, отправляет `GET /api/route?start=<node_id>&goal=<node_id>` и рисует найденные рёбра зелёным. Если путь отсутствует в направленном графе — отображается ошибка. Выделение сбрасывается при обновлении карты.
 
-Go proxies:
-- `GET /api/vehicle/state` -> `GET /vehicle/state` (poll every 200 ms)
-- `GET /api/map/topology` -> `GET /map/topology` (cache 1 minute, `?refresh=1` forces refresh)
-- `GET /api/map/opendrive` -> `GET /map/opendrive` (raw response, not parsed)
+Ручная проверка API:
 
-Topology schema (directed graph with polylines):
+```bash
+curl 'http://localhost:8080/api/route?start=0&goal=1'
+```
+
+Пример успешного ответа:
 
 ```json
-{
-  "resolution_m": 1,
-  "nodes": [
-    {"id": 0, "x": 10, "y": 20, "z": 0, "road_id": 1, "section_id": 0, "lane_id": -1, "s": 0},
-    {"id": 1, "x": 12, "y": 21.2, "z": 0, "road_id": 1, "section_id": 0, "lane_id": -1, "s": 2.5}
-  ],
-  "edges": [
-    {"id": 0, "from": 0, "to": 1, "type": "lane", "road_id": 1, "section_id": 0, "lane_id": -1,
-     "length": 2.5, "points": [{"x": 10, "y": 20}, {"x": 11, "y": 20.4}, {"x": 12, "y": 21.2}]}
-  ]
-}
+{"node_ids":[0,1],"edge_ids":[17],"length_m":25.4,"visited":2}
 ```
 
-`nodes[*].id` and `edges[*].id` must be unique, and `from`/`to` must reference existing nodes. Supported edge types are `lane` and `connection`.
+Указанные ID — только пример: используйте реальные ID узлов загруженной карты.
 
-The canvas draws `lane` polylines in solid blue and `connection` polylines as orange dashes. Each edge is directed from `from` to `to`. The viewer does not yet compute routes, but IDs and lengths are available for adjacency lists and shortest-path routing.
+## Алгоритм
 
-Canvas uses positive X right and positive Y down, matching the CARLA XY orientation for a top-down visualization. CARLA yaw (degrees) is applied directly to the triangle as a Canvas clockwise rotation. Coordinates are metres; scale is pixels/metre.
+- Граф направленный, adjacency по `from`; и `lane`, и `connection` допустимы для маршрута.
+- Стоимость ребра: `length`, в метрах. Результат — **кратчайший по длине**, а не по времени маршрут.
+- Приоритет: `f=g+h`, где `h` — евклидово расстояние до цели, умноженное на минимальный коэффициент `edge.length / straightLineDistance` по рёбрам (не выше 1); это удерживает эвристику допустимой при несовпадении длин в данных.
+- Очередь с приоритетами реализована через `container/heap`, для повторного обнаружения более короткого пути узел может быть добавлен заново; старые записи пропускаются.
+- Возвращаются **edge_ids**, чтобы UI строил точную геометрию по `points`; `visited` — число извлечений актуальных записей из очереди, а не обязательно число уникальных узлов.
+- Топология кешируется в Go на 60 секунд; запрос с `?refresh=1` у `/api/map/topology` принудительно обновляет её и граф.
 
-This topology is still a set of lane centerlines, **not** lane polygons or full OpenDRIVE road rendering. Junction connections, lane widths, and road boundaries would require additional data.
+## Ограничения этой версии
 
-## Test
+1. Клик привязывается к ближайшему узлу, **не** к ближайшему месту на ребре; на больших сегментах и у встречных полос возможна неудачная привязка.
+2. Нет учёта ориентации машины, скоростных ограничений и динамических препятствий.
+3. Не все узлы достижимы из всех других узлов: дорожный граф направленный.
+4. Отдельной валидации геометрической стыковки `points` с координатами узлов пока нет.
+5. Не требуется `GlobalRoutePlanner`: поиск маршрута полностью выполняется в Go.
+
+## Проверки
 
 ```bash
 go test ./...
+node --check web/app.js
 ```
 
-## Diagnostics
+Тесты покрывают кратчайший путь, направленность, параллельные рёбра, нулевой маршрут и невалидные данные.
 
-The UI shows **nodes**, **lane/connection edges**, **total polyline points**, **curved edges** (max chord deviation over 0.15m), and **max deviation**. Count of edges may remain constant even after increased sampling resolution.
+## Запуск маршрута (добавлено в версии A* + run)
 
-To bypass topology cache, click **Обновить карту**, and hard-reload the browser. The Go server serves embedded web assets; **restart `go run .` after editing the sources**.
+1. Выберите начальный и конечный узел в интерфейсе, дождитесь построения A*.
+2. Нажмите **Запустить**. Dispatch повторно вычисляет A* на сервере и формирует один массив `points` (x/y) в порядке рёбер.
+3. Dispatch вызывает Python Adapter строго последовательно:
+   `POST /vehicle/stop` → `POST /vehicle/teleport` → `POST /vehicle/route` → `POST /vehicle/resume`.
+4. Кнопка **Сбросить** вызывает `POST /vehicle/stop`, после чего локальное состояние Dispatch становится `IDLE` и можно выбрать новый маршрут.
 
-Check upstream and proxy data:
+API Dispatch:
 
-```bash
-curl -s http://127.0.0.1:8000/map/topology | python3 -c 'import json,sys; a=json.load(sys.stdin); es=a["edges"]; print("edges",len(es),"points",sum(len(e.get("points",[])) for e in es));print("sample",len(es[0].get("points",[])) if es else 0)'
-curl -s 'http://127.0.0.1:8080/api/map/topology?refresh=1' | python3 -c 'import json,sys; a=json.load(sys.stdin); es=a["edges"];print("edges",len(es),"points",sum(len(e.get("points",[])) for e in es))'
-```
+- `POST /api/route/start` JSON: `{"start": 12, "goal": 25}`
+- `POST /api/route/reset` JSON: `{}` (тело необязательно)
+- `GET /api/route/status` — `IDLE`, `RUNNING` или `ERROR`.
+
+`/vehicle/teleport` получает `position {x,y,z}`, `rotation {pitch:0,yaw,roll:0}` и `reset_physics:true`. `z` берётся из стартового узла; в зависимости от CARLA-модели может потребоваться высота кузова над дорогой или выставление на дорожную поверхность самим адаптером. `yaw` определяется по первым двум точкам. `POST /vehicle/route` получает `{"route_id": <число>, "points": [{"x":...,"y":...}, ...]}`.
+
+**Контракт подтверждений:** Dispatch считает любой HTTP 2xx от `/vehicle/route` подтверждением **готовности маршрута к исполнению в Simulink**. Если адаптер подтверждает лишь получение запроса, требуется добавить ожидание готовности перед `/vehicle/resume`. `stop` должен сохранять блокировку управляющих команд до `resume`, иначе во время телепортации возможна гонка с контроллером.
+
+**Ограничения MVP:** нет автоматического определения `FINISHED` и динамического перепланирования. После окончания движения оператор нажимает «Сбросить». Сброс останавливает автомобиль, но не очищает буфер маршрута в Simulink (если адаптер не делает этого самостоятельно). Каждый старт обязательно передаёт новый маршрут до возобновления движения. Маршрут и статус хранятся в оперативной памяти Go; после перезапуска Go необходимо убедиться в безопасной остановке контроллера перед следующим запуском. `route_id` — счётчик текущего процесса, не глобально уникальный между перезапусками.
+
+Если `connection` является топологической связью без физически проезжаемой геометрии, соответствующие `points` нужно уточнить в адаптере до использования Pure Pursuit. Текущий MVP использует все рёбра как есть.

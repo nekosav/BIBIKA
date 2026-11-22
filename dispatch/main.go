@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"dispatch-mvp/internal/routing"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +56,8 @@ type Server struct {
 	mu         sync.Mutex
 	topology   []byte
 	topologyAt time.Time
+	graph      *routing.Graph
+	control    routeControl
 }
 
 func (s *Server) upstream(ctx context.Context, path string) ([]byte, string, error) {
@@ -131,6 +135,20 @@ func (s *Server) topologyHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		ns := make([]routing.Node, 0, len(value.Nodes))
+		es := make([]routing.Edge, 0, len(value.Edges))
+		for _, n := range value.Nodes {
+			ns = append(ns, routing.Node{ID: n.ID, X: n.X, Y: n.Y})
+		}
+		for _, e := range value.Edges {
+			es = append(es, routing.Edge{ID: e.ID, From: e.From, To: e.To, Length: e.Length, Type: e.Type})
+		}
+		graph, err := routing.NewGraph(ns, es)
+		if err != nil {
+			http.Error(w, "invalid routing graph: "+err.Error(), 502)
+			return
+		}
+		s.graph = graph
 		s.topology = body
 		s.topologyAt = time.Now()
 	}
@@ -138,6 +156,58 @@ func (s *Server) topologyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(s.topology)
 }
+
+// GET /api/route?start=10&goal=20 searches the current directed graph.
+func (s *Server) routeHandler(w http.ResponseWriter, r *http.Request) {
+	// Load graph through the same cache path, refreshing on expiry.
+	s.mu.Lock()
+	ready := s.graph != nil && time.Since(s.topologyAt) <= time.Minute
+	s.mu.Unlock()
+	if !ready {
+		recorder := &discardResponse{header: make(http.Header)}
+		s.topologyHandler(recorder, r)
+		if recorder.code >= 400 {
+			http.Error(w, "cannot load topology: "+recorder.body.String(), http.StatusBadGateway)
+			return
+		}
+	}
+	start, err := strconv.Atoi(r.URL.Query().Get("start"))
+	if err != nil {
+		http.Error(w, "start must be an integer node id", 400)
+		return
+	}
+	goal, err := strconv.Atoi(r.URL.Query().Get("goal"))
+	if err != nil {
+		http.Error(w, "goal must be an integer node id", 400)
+		return
+	}
+	s.mu.Lock()
+	g := s.graph
+	s.mu.Unlock()
+	result, err := g.Find(start, goal)
+	if err != nil {
+		code := 400
+		if errors.Is(err, routing.ErrNoPath) {
+			code = 404
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+type discardResponse struct {
+	header http.Header
+	code   int
+	body   strings.Builder
+}
+
+func (d *discardResponse) Header() http.Header         { return d.header }
+func (d *discardResponse) WriteHeader(code int)        { d.code = code }
+func (d *discardResponse) Write(p []byte) (int, error) { return d.body.Write(p) }
+
 func (s *Server) proxy(path string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -167,8 +237,13 @@ func main() {
 		listen = ":8001"
 	}
 	s := &Server{adapter: adapter, client: &http.Client{Timeout: 15 * time.Second}}
+	s.control.state.Status = "IDLE"
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/map/topology", s.topologyHandler)
+	mux.HandleFunc("GET /api/route", s.routeHandler)
+	mux.HandleFunc("POST /api/route/start", s.routeStartHandler)
+	mux.HandleFunc("POST /api/route/reset", s.routeResetHandler)
+	mux.HandleFunc("GET /api/route/status", s.routeStatusHandler)
 	mux.HandleFunc("GET /api/map/opendrive", s.proxy("/map/opendrive"))
 	mux.HandleFunc("GET /api/vehicle/state", s.proxy("/vehicle/state"))
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

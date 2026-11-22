@@ -11,25 +11,34 @@ from typing import Any
 from .config import Config
 from .protocol import Control, decode_command, encode_state
 from .map_graph import make_map_cache
+from .control_requests import ControlMailbox, RequestError, apply_teleport
+from .route_manager import RouteManager
 
 
 @dataclass
 class Shared:
     """Atomic immutable snapshots for API readers."""
+    route_manager: RouteManager | None = None
+
     def __post_init__(self):
         self.lock = threading.Lock()
         self.state: dict | None = None
         self.status: dict = {'running': False, 'controller_connected': False}
         self.topology: dict | None = None
         self.opendrive: str | None = None
+        self.control_enabled = True
+        self.mailbox = ControlMailbox()
 
     def publish(self, state: dict, connected: bool):
         with self.lock:
             self.state = state
             self.status = {'running': True, 'controller_connected': connected,
-                           'frame': state['frame'], 'actor_id': state['actor_id']}
+                           'frame': state['frame'], 'actor_id': state['actor_id'],
+                           'control_enabled': self.control_enabled,
+                           'stopped': not self.control_enabled}
 
     def finish(self):
+        self.mailbox.close()
         with self.lock:
             self.status = {**self.status, 'running': False, 'controller_connected': False}
 
@@ -59,6 +68,18 @@ def snapshot_state(actor, snapshot, connected: bool):
                                 tf.location.x, tf.location.y, math.radians(tf.rotation.yaw),
                                 vel.x, vel.y, math.hypot(vel.x, vel.y))
     return state, state_packet
+
+
+def pace_tick(start_wall: float, step_index: int, dt: float, stop: threading.Event) -> bool:
+    """Wait until the earliest wall-clock instant for a simulation tick.
+
+    step_index is the number of ticks about to be completed since start_wall.
+    Returns False when shutdown is requested during the wait.
+    """
+    remaining = start_wall + step_index * dt - time.monotonic()
+    if remaining > 0 and stop.wait(remaining):
+        return False
+    return not stop.is_set()
 
 
 def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
@@ -103,28 +124,99 @@ def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
         actor.set_autopilot(False)
         safe_brake(actor, carla)
         shared.topology, shared.opendrive = make_map_cache(world, cfg.topology_resolution)
+        # Establish a real-time origin before the first tick (including warm-up).
+        start_wall = time.monotonic()
+        tick_count = 0
+        if cfg.realtime_limit and not pace_tick(start_wall, tick_count + 1, cfg.dt, stop):
+            return
         frame = world.tick(seconds=cfg.carla_timeout)
+        tick_count += 1
         snapshot = world.get_snapshot()
         if snapshot.frame != frame:
             raise RuntimeError('CARLA frame mismatch')
+        shared.mailbox.ready.set()
         print(f'Vehicle {actor.id}; synchronous dt={cfg.dt}; mode={cfg.controller_mode}', flush=True)
         connected = False
         steps = 0
+        resumed = False
+
+        def handle_request(operation: str, payload: dict):
+            nonlocal resumed, connected
+            if operation == 'stop':
+                if shared.route_manager is not None:
+                    shared.route_manager.mark_stopped()
+                with shared.lock:
+                    shared.control_enabled = False
+                safe_brake(actor, carla)
+                return {'success': True, 'stopped': True}
+            if operation == 'resume':
+                if shared.route_manager is not None and not shared.route_manager.can_resume():
+                    raise RequestError(409, 'Route is not loaded by controller yet')
+                if shared.route_manager is not None:
+                    shared.route_manager.mark_active()
+                with shared.lock:
+                    shared.control_enabled = True
+                # Never reapply a command received before resume.
+                resumed = True
+                connected = False
+                safe_brake(actor, carla)
+                return {'success': True, 'control_enabled': True}
+            if operation == 'teleport':
+                with shared.lock:
+                    enabled = shared.control_enabled
+                if enabled:
+                    raise RequestError(409, 'Call /vehicle/stop before teleport')
+                return apply_teleport(actor, carla, payload['position'],
+                                      payload['rotation'], payload['reset_physics'])
+            raise RequestError(400, 'Unknown operation')
+
+        def pump_requests():
+            shared.mailbox.drain(handle_request)
+
+        def discard_udp():
+            if rx is None:
+                return
+            rx.setblocking(False)
+            try:
+                while True:
+                    try:
+                        rx.recvfrom(2048)
+                    except BlockingIOError:
+                        break
+            finally:
+                rx.setblocking(True)
+
         while not stop.is_set() and (cfg.max_steps == 0 or steps < cfg.max_steps):
+            pump_requests()
+            with shared.lock:
+                enabled = shared.control_enabled
+            if resumed:
+                discard_udp()
+                resumed = False
+                # A freshly resumed controller must supply a NEW frame command.
+                skip_controller = True
+            else:
+                skip_controller = False
             state, packet = snapshot_state(actor, snapshot, connected)
+            state['control_enabled'] = enabled
+            state['stopped'] = not enabled
             shared.publish(state, connected)
             command = None
-            if tx is not None:
+            if tx is not None and enabled and not skip_controller:
                 tx.sendto(packet, (cfg.state_host, cfg.state_port))
                 # Optional mode allows live attach. Once connected, missing replies cause
                 # safe braking and detach instead of stopping the entire simulation.
                 wait = cfg.controller_timeout if (connected or cfg.controller_mode == 'required') else cfg.disconnected_wait
                 deadline = time.monotonic() + wait
                 while not stop.is_set():
+                    pump_requests()
+                    with shared.lock:
+                        if not shared.control_enabled:
+                            break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    rx.settimeout(min(remaining, 0.1))
+                    rx.settimeout(min(remaining, 0.02))
                     try:
                         data, addr = rx.recvfrom(2048)
                     except socket.timeout:
@@ -136,17 +228,33 @@ def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
                         connected = True
                         break
                 if command is None:
-                    if cfg.controller_mode == 'required':
+                    with shared.lock:
+                        still_enabled = shared.control_enabled
+                    if cfg.controller_mode == 'required' and still_enabled:
                         raise TimeoutError(f'Controller timeout at frame {snapshot.frame}')
                     connected = False
-            if command is None:
+            # Requests received during controller polling take precedence.
+            pump_requests()
+            with shared.lock:
+                enabled = shared.control_enabled
+            if not enabled or resumed:
+                # Ignore even an already-received command if a stop/resume was
+                # processed while waiting for this frame's controller reply.
+                command = None
+                discard_udp()
+            # If TCP route connection was lost, do not execute old path commands.
+            route_ready = shared.route_manager is None or shared.route_manager.can_resume()
+            if command is None or not enabled or not route_ready:
                 safe_brake(actor, carla)
             else:
                 actor.apply_control(carla.VehicleControl(
                     throttle=command.throttle, steer=command.steer, brake=command.brake))
             if stop.is_set():
                 break
+            if cfg.realtime_limit and not pace_tick(start_wall, tick_count + 1, cfg.dt, stop):
+                break
             frame = world.tick(seconds=cfg.carla_timeout)
+            tick_count += 1
             snapshot = world.get_snapshot()
             if snapshot.frame != frame:
                 raise RuntimeError('CARLA frame mismatch')

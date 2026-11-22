@@ -3,6 +3,7 @@
   "carla_port": 2000,
   "carla_timeout": 15.0,
   "dt": 0.05,
+  "realtime_limit": true,
   "actor_id": null,
   "blueprint": "vehicle.tesla.model3",
   "controller_mode": "optional",
@@ -12,8 +13,12 @@
   "control_port": 25001,
   "controller_timeout": 1.0,
   "disconnected_wait": 0.05,
+  "route_host": "127.0.0.1",
+  "route_port": 25002,
+  "route_max_points": 1000,
+  "route_ack_timeout": 3.0,
   "api_host": "127.0.0.1",
   "api_port": 8080,
   "max_steps": 0,
-  "topology_resolution": 0.2
+  "topology_resolution": 1.0
 }

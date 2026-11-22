@@ -9,6 +9,7 @@ class Config:
     carla_port: int = 2000
     carla_timeout: float = 15.0
     dt: float = 0.05
+    realtime_limit: bool = True  # Never advance sim faster than wall time
     actor_id: int | None = None
     blueprint: str = 'vehicle.tesla.model3'
     controller_mode: str = 'optional'  # optional | required | disabled
@@ -18,6 +19,10 @@ class Config:
     control_port: int = 25001
     controller_timeout: float = 5.0
     disconnected_wait: float = 0.05
+    route_host: str = '127.0.0.1'
+    route_port: int = 25002
+    route_max_points: int = 1000
+    route_ack_timeout: float = 3.0
     api_host: str = '127.0.0.1'
     api_port: int = 8080
     max_steps: int = 0
@@ -35,15 +40,21 @@ def load_config(filename: str | Path) -> Config:
     cfg = Config(**raw)
     if cfg.controller_mode not in ('optional', 'required', 'disabled'):
         raise ValueError('controller_mode must be optional, required, or disabled')
+    if not isinstance(cfg.realtime_limit, bool):
+        raise ValueError('realtime_limit must be boolean')
     if not (0.001 <= cfg.dt <= 0.1):
         raise ValueError('dt must be in [0.001, 0.1] for current physics substep settings')
     if not isinstance(cfg.topology_resolution, (int, float)) or isinstance(cfg.topology_resolution, bool) or not (0.2 <= cfg.topology_resolution <= 10.0):
         raise ValueError('topology_resolution must be in [0.2, 10.0] metres')
     if cfg.controller_timeout <= 0 or cfg.disconnected_wait < 0:
         raise ValueError('Timeouts must be nonnegative (controller_timeout positive)')
-    for port in (cfg.carla_port, cfg.state_port, cfg.control_port, cfg.api_port):
+    for port in (cfg.carla_port, cfg.state_port, cfg.control_port, cfg.route_port, cfg.api_port):
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise ValueError('Invalid TCP/UDP port')
     if not isinstance(cfg.max_steps, int) or cfg.max_steps < 0:
         raise ValueError('max_steps must be nonnegative integer')
+    if not isinstance(cfg.route_max_points, int) or isinstance(cfg.route_max_points, bool) or cfg.route_max_points < 2 or cfg.route_max_points > 100000:
+        raise ValueError('Invalid route_max_points')
+    if cfg.route_ack_timeout <= 0:
+        raise ValueError('route_ack_timeout must be positive')
     return cfg

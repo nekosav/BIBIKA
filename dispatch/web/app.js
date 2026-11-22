@@ -2,8 +2,9 @@
 const canvas = document.querySelector('#map');
 const ctx = canvas.getContext('2d');
 const el = id => document.getElementById(id);
-let edges = [], vehicle = null, center = {x:0,y:0}, scale = 3, pointer = null;
+let edges = [], nodes = [], edgeById = new Map(), route = null, startNode = null, goalNode = null, selectMode = null, vehicle = null, center = {x:0,y:0}, scale = 3, pointer = null;
 let bounds = null;
+let runStatus = "IDLE", runDetail = "", operationPending = false;
 const follow = el('follow');
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -30,6 +31,19 @@ function draw() {
     }
   }
   ctx.setLineDash([]);
+  if(route?.edge_ids?.length){
+    ctx.strokeStyle='#34d399';ctx.lineWidth=4;ctx.setLineDash([]);
+    for(const id of route.edge_ids){
+      const e=edgeById.get(id);if(!e?.points?.length)continue;
+      ctx.beginPath();let p=toScreen(e.points[0]);ctx.moveTo(p.x,p.y);
+      for(let i=1;i<e.points.length;i++){p=toScreen(e.points[i]);ctx.lineTo(p.x,p.y)}ctx.stroke();
+    }
+  }
+  for(const [id,color] of [[startNode,'#34d399'],[goalNode,'#fb923c']]){
+    if(id===null)continue;const n=nodes.find(n=>n.id===id);if(!n)continue;
+    const p=toScreen(n);ctx.fillStyle=color;ctx.strokeStyle='#101823';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(p.x,p.y,7,0,2*Math.PI);ctx.fill();ctx.stroke();
+  }
   if(vehicle?.position){
     const p=toScreen(vehicle.position);
     // CARLA yaw: +X at 0°, positive angle turns toward +Y, screen Y is also downward.
@@ -58,10 +72,12 @@ function deviation(point, a, b) {
   return Math.abs(dx*(a.y-point.y)-(a.x-point.x)*dy)/len;
 }
 async function loadMap(refresh=false){
+  if(runStatus === "RUNNING" || operationPending){el("error").textContent="Сначала сбросьте активный маршрут";return;}
   try{
     const map=await fetchJSON('/api/map/topology'+(refresh?'?refresh=1':''));
     if(!Array.isArray(map.edges)||!Array.isArray(map.nodes))throw Error('Ожидались массивы nodes и edges');
-    edges=map.edges;
+    edges=map.edges;nodes=map.nodes;edgeById=new Map(edges.map(e=>[e.id,e]));
+    routeRequest++;route=null;startNode=null;goalNode=null;updateRouteUI();
     bounds=null;
     let totalPoints=0, curvedEdges=0, maxDeviation=0, laneCount=0, connectionCount=0;
     for(const edge of edges){
@@ -109,10 +125,18 @@ async function updateVehicle(){
   }catch(e){el('connection').textContent='Нет связи';el('error').textContent=`ТС: ${e.message}`;}
   finally{setTimeout(updateVehicle,200);}
 }
-canvas.addEventListener('pointerdown',ev=>{pointer={x:ev.clientX,y:ev.clientY};canvas.setPointerCapture(ev.pointerId);canvas.classList.add('dragging');follow.checked=false;});
-canvas.addEventListener('pointermove',ev=>{if(!pointer)return;center.x-=(ev.clientX-pointer.x)/scale;center.y-=(ev.clientY-pointer.y)/scale;pointer={x:ev.clientX,y:ev.clientY};draw();});
+canvas.addEventListener('pointerdown',ev=>{pointer={x:ev.clientX,y:ev.clientY,moved:false};canvas.setPointerCapture(ev.pointerId);canvas.classList.add('dragging');follow.checked=false;});
+canvas.addEventListener('pointermove',ev=>{if(!pointer)return;const dx=ev.clientX-pointer.x,dy=ev.clientY-pointer.y;center.x-=dx/scale;center.y-=dy/scale;pointer={x:ev.clientX,y:ev.clientY,moved:pointer.moved||Math.abs(dx)+Math.abs(dy)>3};draw();});
 function stopDrag(){pointer=null;canvas.classList.remove('dragging');}
-canvas.addEventListener('pointerup',stopDrag);canvas.addEventListener('pointercancel',stopDrag);
+canvas.addEventListener('pointerup',ev=>{
+  if(pointer && !pointer.moved && selectMode && runStatus!=="RUNNING" && !operationPending){
+    const rect=canvas.getBoundingClientRect(),world=fromScreen(ev.clientX-rect.left,ev.clientY-rect.top);
+    const id=nearestNode(world);
+    if(id!==null){routeRequest++;if(selectMode==='start')startNode=id;else goalNode=id;route=null;updateRouteUI();draw();if(startNode!==null&&goalNode!==null)searchRoute()}
+    setMode(null);
+  }
+  stopDrag();
+});canvas.addEventListener('pointercancel',stopDrag);
 canvas.addEventListener('wheel',ev=>{
   ev.preventDefault();const rect=canvas.getBoundingClientRect();const x=ev.clientX-rect.left,y=ev.clientY-rect.top;
   const before=fromScreen(x,y);scale=Math.min(80,Math.max(.02,scale*Math.exp(-ev.deltaY*.0015)));
@@ -124,3 +148,68 @@ el('reload').addEventListener('click',()=>loadMap(true));
 follow.addEventListener('change',()=>{if(follow.checked&&vehicle?.position){center={...vehicle.position};draw();}});
 window.addEventListener('resize',resize);
 resize();loadMap();updateVehicle();
+
+function setMode(mode){
+  if (runStatus === "RUNNING" || operationPending) mode=null;
+  selectMode=mode;
+  el('startMode').classList.toggle('active',mode==='start');
+  el('goalMode').classList.toggle('active',mode==='goal');
+  canvas.style.cursor=mode?'crosshair':'';
+}
+function nearestNode(p){
+  let best=null,bestD=Infinity;
+  for(const node of nodes){const d=Math.hypot(node.x-p.x,node.y-p.y);if(d<bestD){bestD=d;best=node.id}}
+  return best;
+}
+function updateRouteUI(){
+  el("executionStatus").textContent=runStatus+(runDetail ? " · "+runDetail : "");
+  el("launchRoute").disabled=!route?.edge_ids?.length || runStatus==="RUNNING" || operationPending;
+  el("clearRoute").disabled=operationPending;
+  el("startMode").disabled=operationPending || runStatus==="RUNNING";
+  el("goalMode").disabled=operationPending || runStatus==="RUNNING";
+  el("reload").disabled=operationPending || runStatus==="RUNNING";
+  el('startNode').textContent=startNode??'—';el('goalNode').textContent=goalNode??'—';
+  el('routeLength').textContent=route?route.length_m.toFixed(1)+' м':'—';
+  el('routeVisited').textContent=route?String(route.visited):'—';
+  el('routeStatus').textContent=route?'Маршрут найден':startNode===null||goalNode===null?'Выберите старт и финиш':'Поиск…';
+}
+let routeRequest=0;
+async function searchRoute(){
+  const request=++routeRequest;
+  try{
+    const res=await fetch(`/api/route?start=${startNode}&goal=${goalNode}`,{cache:'no-store'});
+    if(!res.ok)throw new Error((await res.text()).trim());
+    const answer=await res.json();if(request!==routeRequest)return;
+    route=answer;updateRouteUI();draw();
+  }catch(e){if(request!==routeRequest)return;route=null;updateRouteUI();el('routeStatus').textContent=`Ошибка: ${e.message}`;draw()}
+}
+el('startMode').addEventListener('click',()=>setMode(selectMode==='start'?null:'start'));
+el('goalMode').addEventListener('click',()=>setMode(selectMode==='goal'?null:'goal'));
+async function sendCommand(path, payload={}) {
+  const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if(!res.ok)throw new Error((await res.text()).trim());
+  return res.json();
+}
+el('launchRoute').addEventListener('click',async()=>{
+  if(!route?.edge_ids?.length || startNode===null || goalNode===null || operationPending)return;
+  operationPending=true;updateRouteUI();el('error').textContent='';
+  try {
+    const result=await sendCommand('/api/route/start',{start:startNode,goal:goalNode});
+    runStatus=result.status;runDetail=`#${result.route_id} · ${result.point_count} точек`;
+  } catch(e){runStatus='ERROR';runDetail='';el('error').textContent=`Запуск: ${e.message}`;}
+  finally{operationPending=false;updateRouteUI();}
+});
+el('clearRoute').addEventListener('click',async()=>{
+  if(operationPending)return;
+  operationPending=true;updateRouteUI();el('error').textContent='';
+  try{
+    const result=await sendCommand('/api/route/reset');
+    runStatus=result.status;runDetail='';routeRequest++;route=null;startNode=null;goalNode=null;setMode(null);draw();
+  }catch(e){runStatus='ERROR';runDetail='';el('error').textContent=`Сброс: ${e.message}`;}
+  finally{operationPending=false;updateRouteUI();}
+});
+async function loadStatus(){
+  try{const result=await fetchJSON('/api/route/status');runStatus=result.status||'IDLE';runDetail=result.route_id?`#${result.route_id} · ${result.point_count} точек`:'';updateRouteUI();}
+  catch(e){el('error').textContent=`Статус: ${e.message}`;}
+}
+loadStatus();

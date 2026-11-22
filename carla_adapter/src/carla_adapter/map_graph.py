@@ -114,6 +114,8 @@ def build_map_graph(carla_map, resolution: float = 1.0):
     # topology endpoint so the original graph can connect to a real node.
     # Sample points stay in edge.points, NOT in graph.nodes.
     lane_edges = 0
+    lane_starts = []
+    lane_ends = []
     for key in sorted(groups):
         wp_by_s = {}
         for wp in groups[key]:
@@ -144,6 +146,8 @@ def build_map_graph(carla_map, resolution: float = 1.0):
         for run in runs:
             if len(run) < 2:
                 continue
+            lane_starts.append(run[0])
+            lane_ends.append(run[-1])
             chunk = [run[0]]
             for wp in run[1:]:
                 chunk.append(wp)
@@ -161,15 +165,50 @@ def build_map_graph(carla_map, resolution: float = 1.0):
 
     connector_edges = 0
     fallback_connectors = 0
-    for start, end in topology:
+    adjacency = defaultdict(list)
+    for edge in edges:
+        adjacency[edge['from']].append(edge['to'])
+
+    def connected(source, target):
+        pending, seen = [source], set()
+        while pending:
+            node = pending.pop()
+            if node == target:
+                return True
+            if node not in seen:
+                seen.add(node)
+                pending.extend(adjacency[node])
+        return False
+
+    # Dense samples stop short of section boundaries. Only bridge chains when
+    # CARLA's directed next() traversal confirms the destination lane/section.
+    starts_by_lane = defaultdict(list)
+    for wp in lane_starts:
+        starts_by_lane[lane_key(wp)].append(wp)
+    boundary_pairs = []
+    for end in lane_ends:
+        if not callable(getattr(end, 'next', None)):
+            continue
+        for successor in end.next(resolution):
+            if lane_key(successor) == lane_key(end):
+                continue
+            for start in starts_by_lane[lane_key(successor)]:
+                if (abs(start.s-successor.s) <= resolution * 1.5
+                        and distance(point(start), point(successor)) <= resolution * 1.5
+                        and distance(point(end), point(start)) <= resolution * 2.5):
+                    boundary_pairs.append((end, start))
+
+    for start, end in topology + boundary_pairs:
         a, b = get_node(start), get_node(end)
         if a == b:
             continue
-        if lane_key(start) == lane_key(end):
-            # Already represented by the sampled lane geometry (unless the
-            # lane is missing from generated geometry).
+        if connected(a, b):
+            # Preserve topology segments even when dense sampling has a gap.
             continue
         geometry, fallback = _connector_geometry(start, end, resolution)
+        if len(geometry) < 2:
+            # Coincident section endpoints still need an explicit graph link.
+            geometry = [point(start), point(end)]
         edges.append({"id": len(edges), "from": a, "to": b,
                       "type": "connection", "road_id": start.road_id,
                       "section_id": start.section_id, "lane_id": start.lane_id,
@@ -177,6 +216,7 @@ def build_map_graph(carla_map, resolution: float = 1.0):
                       "geometry_fallback": fallback})
         connector_edges += 1
         fallback_connectors += fallback
+        adjacency[a].append(b)
 
     stats = {"topology_pairs": len(topology), "sampled_waypoints": len(sampled),
              "nodes": len(nodes), "edges": len(edges), "lane_edges": lane_edges,
