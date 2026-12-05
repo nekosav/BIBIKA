@@ -85,7 +85,7 @@ def main():
             except socket.timeout:
                 continue
             try:
-                frame, sim_t, x, y, yaw, vx, vy, speed = decode_state(data)
+                frame, _, _, _, _, _, _, speed, _ = decode_state(data)
             except ValueError:
                 continue
             if not math.isfinite(speed):

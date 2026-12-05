@@ -1,6 +1,6 @@
 """Fixed-size little-endian float64 UDP messages for Simulink.
 
-State:   [frame, sim_time, x, y, yaw_rad, vx, vy, speed] (8 doubles)
+State:   [frame, sim_time, x, y, yaw_rad, vx, vy, speed, yaw_rate_rad_s] (9 doubles)
 Command: [frame, throttle, steer, brake]                  (4 doubles)
 Frame is an integer exactly representable as float64.
 """
@@ -10,7 +10,7 @@ import math
 import struct
 from dataclasses import dataclass
 
-STATE = struct.Struct('<8d')
+STATE = struct.Struct('<9d')
 COMMAND = struct.Struct('<4d')
 
 
@@ -22,10 +22,10 @@ class Control:
 
 
 def encode_state(frame: int, sim_time: float, x: float, y: float,
-                 yaw: float, vx: float, vy: float, speed: float) -> bytes:
+                 yaw: float, vx: float, vy: float, speed: float, yaw_rate: float) -> bytes:
     if frame < 0 or frame > 2**53:
         raise ValueError('Invalid frame')
-    return STATE.pack(frame, sim_time, x, y, yaw, vx, vy, speed)
+    return STATE.pack(frame, sim_time, x, y, yaw, vx, vy, speed, yaw_rate)
 
 
 def decode_state(packet: bytes) -> tuple[float, ...]:

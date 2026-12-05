@@ -101,7 +101,7 @@ def run(args: argparse.Namespace, cfg: Config) -> int:
 
             if not holding_udp and not waiting_for_command and now >= next_state_at:
                 frame += 1
-                state = encode_state(frame, (frame - 1) * cfg.dt, 0, 0, 0, 0, 0, 0)
+                state = encode_state(frame, (frame - 1) * cfg.dt, 0, 0, 0, 0, 0, 0, yaw_rate=0)
                 tx.sendto(state, state_target)
                 sent_at = time.monotonic()
                 next_state_at = sent_at + cfg.dt

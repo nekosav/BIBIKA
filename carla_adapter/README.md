@@ -20,6 +20,13 @@ demo_controller --target-speed 5
 
 The adapter listens on TCP `127.0.0.1:25002`; the demo controller connects to it and automatically reconnects. State and steering/throttle/brake continue over UDP `25000/25001`.
 
+## UDP state packet
+
+`STATE` contains nine little-endian `float64` values (72 bytes) in this order:
+`[frame, sim_time, x, y, yaw, vx, vy, speed, yaw_rate]`. CARLA's Z angular
+velocity is converted to radians per second for `yaw_rate`. Simulink's UDP
+Receive block reads a `[9, 1]` vector of doubles.
+
 ## Route upload and activation
 
 In `config.json`, `topology_resolution` sets the map sample spacing in metres. Set `route_resolution` to a larger value to thin the points Dispatch uploads to the controller. Dispatch measures spacing along each edge and keeps edge endpoints and the first two route points for the starting heading. If the setting is omitted, Dispatch uses the full route geometry.

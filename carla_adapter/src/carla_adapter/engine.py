@@ -50,6 +50,7 @@ def safe_brake(actor, carla):
 def snapshot_state(actor, snapshot, connected: bool):
     tf = actor.get_transform()
     vel = actor.get_velocity()
+    yaw_rate = math.radians(actor.get_angular_velocity().z)
     acc = actor.get_acceleration()
     cmd = actor.get_control()
     speed = math.sqrt(vel.x**2 + vel.y**2 + vel.z**2)
@@ -66,7 +67,7 @@ def snapshot_state(actor, snapshot, connected: bool):
     }
     state_packet = encode_state(snapshot.frame, snapshot.timestamp.elapsed_seconds,
                                 tf.location.x, tf.location.y, math.radians(tf.rotation.yaw),
-                                vel.x, vel.y, math.hypot(vel.x, vel.y))
+                                vel.x, vel.y, math.hypot(vel.x, vel.y), yaw_rate)
     return state, state_packet
 
 
