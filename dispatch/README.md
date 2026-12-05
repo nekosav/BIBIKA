@@ -5,23 +5,23 @@
 - `GET /map/topology`: `nodes` (`id`, `x`, `y`, ...) и `edges` (`id`, `from`, `to`, `type`, `length`, `points`)
 - `GET /vehicle/state`: положение и ориентация автомобиля
 - `GET /map/opendrive`: XML OpenDRIVE (проксируется без преобразования)
+- `GET /health`: готовность симуляции и `actor_id` для запуска камеры
 
 ## Запуск
 
 ```bash
-export CARLA_ADAPTER_URL=http://127.0.0.1:8000
-cd dispatch-astar
+cd dispatch
 go run .
 ```
 
-Откройте `http://localhost:8080/web/`.
+Откройте `http://localhost:8001/web/`. По умолчанию Dispatch обращается к адаптеру на `http://127.0.0.1:8080`. Адреса можно переопределить через `DISPATCH_ADDR` и `CARLA_ADAPTER_URL`.
 
 Нажмите **Выбрать старт** и кликните на карте, затем **Выбрать финиш** и кликните ещё раз. Система привязывает клики к ближайшим **узлам**, отправляет `GET /api/route?start=<node_id>&goal=<node_id>` и рисует найденные рёбра зелёным. Если путь отсутствует в направленном графе — отображается ошибка. Выделение сбрасывается при обновлении карты.
 
 Ручная проверка API:
 
 ```bash
-curl 'http://localhost:8080/api/route?start=0&goal=1'
+curl 'http://localhost:8001/api/route?start=0&goal=1'
 ```
 
 Пример успешного ответа:
@@ -31,6 +31,18 @@ curl 'http://localhost:8080/api/route?start=0&goal=1'
 ```
 
 Указанные ID — только пример: используйте реальные ID узлов загруженной карты.
+
+## Камера автомобиля
+
+Запустите CARLA и адаптер, затем [video_manager](../video_manager/README.md). Откройте `/web/` в Dispatch и нажмите **Включить камеру**. Камера работает независимо от запуска и сброса маршрута.
+
+При старте Dispatch считывает `actor_id` активной машины из `/health` адаптера и передаёт его в `video_manager`. Менеджер крепит RGB-камеру к этой машине и публикует VP8 в Dispatch. Браузер получает поток от Dispatch по WebRTC.
+
+- `POST /api/video/start` включает камеру текущего автомобиля. Тело запроса необязательно.
+- `GET /api/video/status` возвращает `actor_id`, состояние WebRTC и счётчики кадров.
+- `POST /api/video/stop` выключает общую камеру и закрывает потоки просмотра.
+
+По умолчанию `VIDEO_MANAGER_URL=http://127.0.0.1:8081`. WebRTC использует прямое UDP-соединение между участниками.
 
 ## Алгоритм
 

@@ -59,6 +59,7 @@ type Server struct {
 	topologyAt time.Time
 	graph      *routing.Graph
 	control    routeControl
+	video      videoControl
 }
 
 func (s *Server) upstream(ctx context.Context, path string) ([]byte, string, error) {
@@ -237,7 +238,23 @@ func main() {
 	if listen == "" {
 		listen = ":8001"
 	}
-	s := &Server{adapter: adapter, client: &http.Client{Timeout: 15 * time.Second}}
+	videoManager := strings.TrimRight(os.Getenv("VIDEO_MANAGER_URL"), "/")
+	if videoManager == "" {
+		videoManager = "http://127.0.0.1:8081"
+	}
+	relay, err := newVideoRelay()
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &Server{
+		adapter: adapter,
+		client:  &http.Client{Timeout: 15 * time.Second},
+		video: videoControl{
+			manager: videoManager,
+			client:  &http.Client{Timeout: 40 * time.Second},
+			relay:   relay,
+		},
+	}
 	s.control.state.Status = "IDLE"
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/map/topology", s.topologyHandler)
@@ -247,6 +264,11 @@ func main() {
 	mux.HandleFunc("GET /api/route/status", s.routeStatusHandler)
 	mux.HandleFunc("GET /api/map/opendrive", s.proxy("/map/opendrive"))
 	mux.HandleFunc("GET /api/vehicle/state", s.proxy("/vehicle/state"))
+	mux.HandleFunc("POST /api/video/start", s.videoHandler)
+	mux.HandleFunc("POST /api/video/stop", s.videoHandler)
+	mux.HandleFunc("GET /api/video/status", s.videoHandler)
+	mux.HandleFunc("POST /webrtc/publish", relay.publish)
+	mux.HandleFunc("POST /webrtc/subscribe", relay.subscribe)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		http.FileServerFS(webFiles).ServeHTTP(w, r)

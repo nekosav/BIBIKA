@@ -213,3 +213,93 @@ async function loadStatus(){
   catch(e){el('error').textContent=`Статус: ${e.message}`;}
 }
 loadStatus();
+
+const cameraVideo = el('cameraVideo');
+const cameraStart = el('cameraStart');
+const cameraStop = el('cameraStop');
+const cameraStatus = el('cameraStatus');
+let cameraPeer = null;
+
+function showCameraStatus(message) {
+  cameraStatus.textContent = message;
+  cameraStatus.hidden = !message;
+}
+
+function closeCameraViewer() {
+  const peer = cameraPeer;
+  cameraPeer = null;
+  peer?.close();
+  cameraVideo.srcObject = null;
+  cameraVideo.hidden = true;
+}
+
+async function connectCameraViewer() {
+  const peer = new RTCPeerConnection({iceServers: []});
+  cameraPeer = peer;
+  peer.addTransceiver('video', {direction: 'recvonly'});
+  peer.ontrack = ({track}) => {
+    if (cameraPeer !== peer) return;
+    cameraVideo.srcObject = new MediaStream([track]);
+    cameraVideo.hidden = false;
+  };
+  peer.onconnectionstatechange = () => {
+    if (cameraPeer !== peer) return;
+    if (peer.connectionState === 'connected') showCameraStatus('');
+    if (peer.connectionState === 'disconnected') showCameraStatus('Ожидание видеопотока…');
+    if (['failed', 'closed'].includes(peer.connectionState)) {
+      closeCameraViewer();
+      cameraStart.disabled = false;
+      showCameraStatus('Видеопоток завершён');
+    }
+  };
+  await peer.setLocalDescription(await peer.createOffer());
+  if (peer.iceGatheringState !== 'complete') {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        peer.removeEventListener('icegatheringstatechange', check);
+        reject(new Error('Не удалось собрать ICE-кандидаты'));
+      }, 8000);
+      function check() {
+        if (peer.iceGatheringState !== 'complete') return;
+        clearTimeout(timer);
+        peer.removeEventListener('icegatheringstatechange', check);
+        resolve();
+      }
+      peer.addEventListener('icegatheringstatechange', check);
+    });
+  }
+  const answer = await sendCommand('/webrtc/subscribe', peer.localDescription);
+  await peer.setRemoteDescription(answer);
+}
+
+cameraStart.addEventListener('click', async () => {
+  cameraStart.disabled = cameraStop.disabled = true;
+  showCameraStatus('Подключение камеры…');
+  try {
+    await sendCommand('/api/video/start');
+    await connectCameraViewer();
+  } catch (error) {
+    closeCameraViewer();
+    showCameraStatus(error.message);
+  } finally {
+    cameraStart.disabled = cameraPeer !== null;
+    cameraStop.disabled = false;
+  }
+});
+
+cameraStop.addEventListener('click', async () => {
+  cameraStart.disabled = cameraStop.disabled = true;
+  try {
+    await sendCommand('/api/video/stop');
+    closeCameraViewer();
+    showCameraStatus('Камера выключена');
+  } catch (error) {
+    showCameraStatus(error.message);
+  } finally {
+    cameraStart.disabled = cameraPeer !== null;
+    cameraStop.disabled = false;
+  }
+});
+
+window.addEventListener('pagehide', closeCameraViewer);
+window.addEventListener('pageshow', () => {cameraStart.disabled = cameraPeer !== null;});
