@@ -31,7 +31,7 @@ def main():
     route_thread.start()
     thread.start()
     try:
-        uvicorn.run(build_app(shared), host=cfg.api_host, port=cfg.api_port, workers=1)
+        uvicorn.run(build_app(shared), host=cfg.api_host, port=cfg.api_port, workers=1, access_log=False,)
     finally:
         stop.set()
         thread.join(timeout=cfg.controller_timeout + cfg.carla_timeout + 5)

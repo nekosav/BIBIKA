@@ -47,7 +47,7 @@ classdef RouteReceiver < matlab.System
                     obj.RetryTimer = tic;
                     try
                         obj.Client = tcpclient(obj.Host, obj.Port, ...
-                            'Timeout', 0.3, 'ConnectTimeout', 0.5, ...
+                            'Timeout', 1.0, 'ConnectTimeout', 1.0, ...
                             'ByteOrder', 'little-endian');
                         obj.Buffer = zeros(0, 1, 'uint8');
                         obj.ReceivingPartial = false;
@@ -123,6 +123,34 @@ classdef RouteReceiver < matlab.System
             routeId = obj.ActiveRouteId;
             pointCount = obj.ActiveCount;
             points = obj.ActivePoints;
+        end
+
+        function [s1, s2, s3, s4] = getOutputSizeImpl(~)
+            s1 = [1 1];
+            s2 = [1 1];
+            s3 = [1000 2];
+            s4 = [1 1];
+        end
+
+        function [t1, t2, t3, t4] = getOutputDataTypeImpl(~)
+            t1 = 'uint32';
+            t2 = 'uint32';
+            t3 = 'double';
+            t4 = 'logical';
+        end
+
+        function [c1, c2, c3, c4] = isOutputComplexImpl(~)
+            c1 = false;
+            c2 = false;
+            c3 = false;
+            c4 = false;
+        end
+
+        function [f1, f2, f3, f4] = isOutputFixedSizeImpl(~)
+            f1 = true;
+            f2 = true;
+            f3 = true;
+            f4 = true;
         end
 
         function sts = getSampleTimeImpl(obj)
