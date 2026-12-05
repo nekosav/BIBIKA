@@ -123,7 +123,11 @@ def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
                 raise RuntimeError('Could not spawn vehicle')
         actor.set_autopilot(False)
         safe_brake(actor, carla)
-        shared.topology, shared.opendrive = make_map_cache(world, cfg.topology_resolution)
+        topology, opendrive = make_map_cache(world, cfg.topology_resolution)
+        if cfg.route_resolution is not None:
+            topology['route_resolution_m'] = cfg.route_resolution
+        with shared.lock:
+            shared.topology, shared.opendrive = topology, opendrive
         # Establish a real-time origin before the first tick (including warm-up).
         start_wall = time.monotonic()
         tick_count = 0

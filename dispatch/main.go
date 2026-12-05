@@ -45,9 +45,10 @@ type Edge struct {
 	Points    []Point `json:"points"`
 }
 type Topology struct {
-	ResolutionM float64 `json:"resolution_m"`
-	Nodes       []Node  `json:"nodes"`
-	Edges       []Edge  `json:"edges"`
+	ResolutionM      float64 `json:"resolution_m"`
+	RouteResolutionM float64 `json:"route_resolution_m"`
+	Nodes            []Node  `json:"nodes"`
+	Edges            []Edge  `json:"edges"`
 }
 
 type Server struct {
@@ -251,7 +252,7 @@ func main() {
 		http.FileServerFS(webFiles).ServeHTTP(w, r)
 	}))
 	// Embedded files are at /web/index.html and /web/app.js.
-	log.Printf("Dispatch listening on %s; adapter=%s; open http://localhost%s/web/", listen, adapter, strings.TrimPrefix(listen, ":"))
+	log.Printf("Dispatch listening on %s; open http://localhost:%s/web/", listen, strings.TrimPrefix(listen, ":"))
 	if err := http.ListenAndServe(listen, mux); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

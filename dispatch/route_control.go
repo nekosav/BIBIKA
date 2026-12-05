@@ -36,7 +36,7 @@ type xy struct {
 	Y float64 `json:"y"`
 }
 
-func makeRoutePoints(edgesByID map[int]Edge, ids []int) ([]xy, error) {
+func makeRoutePoints(edgesByID map[int]Edge, ids []int, resolution float64) ([]xy, error) {
 	points := make([]xy, 0)
 	for _, id := range ids {
 		e, ok := edgesByID[id]
@@ -46,20 +46,46 @@ func makeRoutePoints(edgesByID map[int]Edge, ids []int) ([]xy, error) {
 		if len(e.Points) < 2 {
 			return nil, fmt.Errorf("edge %d without geometry", id)
 		}
-		for _, p := range e.Points {
+		start := len(points)
+		for i, p := range e.Points {
 			if math.IsNaN(p.X) || math.IsNaN(p.Y) || math.IsInf(p.X, 0) || math.IsInf(p.Y, 0) {
 				return nil, fmt.Errorf("edge %d contains invalid point", id)
 			}
 			if len(points) > 0 && math.Hypot(points[len(points)-1].X-p.X, points[len(points)-1].Y-p.Y) < 1e-5 {
+				if i == 0 {
+					start-- // Include the shared endpoint in this edge's spacing.
+				}
 				continue
 			}
 			points = append(points, xy{p.X, p.Y})
+		}
+		if resolution > 0 && len(points) > 1 {
+			// Keep the first two route points for the teleport heading.
+			points = thinRouteEdge(points, max(start, 1), resolution)
 		}
 	}
 	if len(points) < 2 {
 		return nil, errors.New("route needs at least two distinct points")
 	}
 	return points, nil
+}
+
+func thinRouteEdge(points []xy, start int, resolution float64) []xy {
+	if len(points)-start <= 2 {
+		return points
+	}
+	kept := start + 1
+	distance := 0.0
+	for i := start + 1; i < len(points)-1; i++ {
+		distance += math.Hypot(points[i].X-points[i-1].X, points[i].Y-points[i-1].Y)
+		if distance >= resolution {
+			points[kept] = points[i]
+			kept++
+			distance = 0
+		}
+	}
+	points[kept] = points[len(points)-1]
+	return points[:kept+1]
 }
 
 func (s *Server) postAdapter(path string, payload any) error {
@@ -134,7 +160,7 @@ func (s *Server) routeStartHandler(w http.ResponseWriter, r *http.Request) {
 			for _, e := range topo.Edges {
 				byID[e.ID] = e
 			}
-			points, err = makeRoutePoints(byID, result.EdgeIDs)
+			points, err = makeRoutePoints(byID, result.EdgeIDs, topo.RouteResolutionM)
 			for _, n := range topo.Nodes {
 				if n.ID == input.Start {
 					z = n.Z

@@ -22,6 +22,8 @@ The adapter listens on TCP `127.0.0.1:25002`; the demo controller connects to it
 
 ## Route upload and activation
 
+In `config.json`, `topology_resolution` sets the map sample spacing in metres. Set `route_resolution` to a larger value to thin the points Dispatch uploads to the controller. Dispatch measures spacing along each edge and keeps edge endpoints and the first two route points for the starting heading. If the setting is omitted, Dispatch uses the full route geometry.
+
 For now, upload/replacement requires stop mode. `POST /vehicle/route` returns HTTP 202 as soon as the route is accepted into the adapter queue, NOT when Simulink has received it.
 
 ```bash

@@ -4,7 +4,7 @@ close all;
 % vehicle model params
 [x_0, y_0, v_0, phi_0] = deal(0, 0, 0, 0);
 dt = 0.05;
-v_target = 5;
+v_target = 0.5;
 % route = [
 %      0,   0;
 %     10,   0;

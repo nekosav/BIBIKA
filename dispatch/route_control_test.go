@@ -24,7 +24,14 @@ func TestStartAndResetSequence(t *testing.T) {
 		calls = append(calls, r.URL.Path)
 		if r.URL.Path == "/map/topology" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"resolution_m":1,"nodes":[{"id":1,"x":1,"y":2,"z":0.4},{"id":2,"x":3,"y":3,"z":0.4}],"edges":[{"id":7,"from":1,"to":2,"type":"lane","length":2.5,"points":[{"x":1,"y":2},{"x":2,"y":2.5},{"x":3,"y":3}]}]}`))
+			_, _ = w.Write([]byte(`{
+				"resolution_m":1,"route_resolution_m":2,
+				"nodes":[{"id":1,"x":0,"y":0},{"id":2,"x":4,"y":0},{"id":3,"x":4,"y":3}],
+				"edges":[
+					{"id":7,"from":1,"to":2,"type":"lane","length":4,"points":[{"x":0,"y":0},{"x":1,"y":0},{"x":2,"y":0},{"x":3,"y":0},{"x":4,"y":0}]},
+					{"id":8,"from":2,"to":3,"type":"lane","length":3,"points":[{"x":4,"y":0},{"x":4,"y":1},{"x":4,"y":2},{"x":4,"y":3}]}
+				]
+			}`))
 			return
 		}
 		if r.URL.Path == "/vehicle/route" {
@@ -37,12 +44,25 @@ func TestStartAndResetSequence(t *testing.T) {
 	s := &Server{adapter: upstream.URL, client: &http.Client{Timeout: time.Second}}
 	s.control.state.Status = "IDLE"
 	start := httptest.NewRecorder()
-	s.routeStartHandler(start, httptest.NewRequest(http.MethodPost, "/api/route/start", bytes.NewBufferString(`{"start":1,"goal":2}`)))
+	s.routeStartHandler(start, httptest.NewRequest(http.MethodPost, "/api/route/start", bytes.NewBufferString(`{"start":1,"goal":3}`)))
 	if start.Code != 200 {
 		t.Fatalf("start %d: %s", start.Code, start.Body.String())
 	}
-	if len(sent.Points) != 3 || sent.RouteID != 1 {
+	wantPoints := []xy{{0, 0}, {1, 0}, {3, 0}, {4, 0}, {4, 2}, {4, 3}}
+	if !reflect.DeepEqual(sent.Points, wantPoints) || sent.RouteID != 1 {
 		t.Fatalf("wrong route payload: %+v", sent)
+	}
+	if s.control.state.PointCount != len(wantPoints) {
+		t.Fatalf("wrong point count: %d", s.control.state.PointCount)
+	}
+	mapResponse := httptest.NewRecorder()
+	s.topologyHandler(mapResponse, httptest.NewRequest(http.MethodGet, "/api/map/topology", nil))
+	var topology Topology
+	if err := json.Unmarshal(mapResponse.Body.Bytes(), &topology); err != nil {
+		t.Fatal(err)
+	}
+	if topology.ResolutionM != 1 || len(topology.Edges) != 2 || len(topology.Edges[0].Points) != 5 || len(topology.Edges[1].Points) != 4 {
+		t.Fatalf("map geometry changed: %+v", topology)
 	}
 	reset := httptest.NewRecorder()
 	s.routeResetHandler(reset, httptest.NewRequest(http.MethodPost, "/api/route/reset", nil))

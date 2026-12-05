@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from sys import float_info
 
 @dataclass(frozen=True)
 class Config:
@@ -27,6 +28,7 @@ class Config:
     api_port: int = 8080
     max_steps: int = 0
     topology_resolution: float = 1.0  # metres between centerline waypoints
+    route_resolution: float | None = None  # target metres between Dispatch route points
 
 
 def load_config(filename: str | Path) -> Config:
@@ -46,6 +48,11 @@ def load_config(filename: str | Path) -> Config:
         raise ValueError('dt must be in [0.001, 0.1] for current physics substep settings')
     if not isinstance(cfg.topology_resolution, (int, float)) or isinstance(cfg.topology_resolution, bool) or not (0.2 <= cfg.topology_resolution <= 10.0):
         raise ValueError('topology_resolution must be in [0.2, 10.0] metres')
+    if 'route_resolution' in raw:
+        resolution = cfg.route_resolution
+        if (not isinstance(resolution, (int, float)) or isinstance(resolution, bool)
+                or not cfg.topology_resolution < resolution <= float_info.max):
+            raise ValueError('route_resolution must be finite and greater than topology_resolution')
     if cfg.controller_timeout <= 0 or cfg.disconnected_wait < 0:
         raise ValueError('Timeouts must be nonnegative (controller_timeout positive)')
     for port in (cfg.carla_port, cfg.state_port, cfg.control_port, cfg.route_port, cfg.api_port):

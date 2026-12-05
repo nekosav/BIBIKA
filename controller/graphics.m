@@ -3,19 +3,23 @@ hold on;
 grid on;
 axis equal;
 
-% x_log = out.x_log.Data(:);
-% y_log = out.y_log.Data(:);
-% vel_lof = out.vel_log.Data(:);
+x_log = out.x_log.Data(:);
+y_log = out.y_log.Data(:);
+vel_lof = out.vel_log.Data(:);
 % s = out.dist_to_AB.Data(:);
-route = out.points.Data(:, :);
-pointCount = out.pointCount.Data(1);
-route = route(1:pointCount, :);
+% route = out.points.Data(:, :);
+% pointCount = out.pointCount.Data(1);
+% route = route(1:pointCount, :);
+
+route = pointsDebug(1:pointCountDebug, :);
+
+
 
 % for i = 1:length(s)
 %     fprintf("%f %f %f\n", x_log(i), y_log(i), s(i))
 % end
 
-plot(route(:,1), -route(:,2), 'ro--', ...
+plot(route(:,1), route(:,2), 'ro--', ...
     'LineWidth', 1.5, 'MarkerSize', 7);
 
 plot(x_log(:), y_log(:), 'b-', ...
