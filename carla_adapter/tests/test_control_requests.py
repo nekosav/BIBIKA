@@ -57,10 +57,48 @@ def test_teleport_brakes_and_zeros_velocities():
                          {'pitch': 0, 'yaw': 35, 'roll': 0}, True)
     assert out['success']
     assert out['state']['rotation']['yaw'] == 35
+    assert out['state']['position'] == {'x': 10, 'y': 20, 'z': 0.5}
     assert [name for name, _ in actor.calls] == [
         'control', 'linear', 'angular', 'transform', 'linear', 'angular'
     ]
     assert actor.calls[0][1].brake == 1
+
+
+@pytest.mark.parametrize(('yaw', 'lateral', 'longitudinal', 'x', 'y'), [
+    (0, 2.0, 3.0, 13.0, 22.0),
+    (90, 2.0, 3.0, 8.0, 23.0),
+    (-90, -1.5, -2.0, 8.5, 22.0),
+])
+def test_teleport_offsets_follow_destination_heading(yaw, lateral, longitudinal, x, y):
+    actor = FakeVehicle()
+    rotation = {'pitch': 10, 'yaw': yaw, 'roll': -5}
+    out = apply_teleport(actor, FakeCarla, {'x': 10, 'y': 20, 'z': 0.5}, rotation, True,
+                         lateral_offset=lateral, longitudinal_offset=longitudinal)
+    assert out['state']['position'] == pytest.approx({'x': x, 'y': y, 'z': 0.5})
+    assert out['state']['rotation'] == rotation
+    assert [name for name, _ in actor.calls].count('transform') == 1
+
+
+@pytest.mark.parametrize(('heading_offset', 'expected_yaw'), [(30, 120), (-30, 60), (100, -170)])
+def test_teleport_heading_offset_adjusts_yaw_after_position_offsets(heading_offset, expected_yaw):
+    actor = FakeVehicle()
+    out = apply_teleport(actor, FakeCarla, {'x': 10, 'y': 20, 'z': 0.5},
+                         {'pitch': 10, 'yaw': 90, 'roll': -5}, True,
+                         lateral_offset=2, longitudinal_offset=3, heading_offset=heading_offset)
+
+    assert out['state']['position'] == pytest.approx({'x': 8, 'y': 23, 'z': 0.5})
+    assert out['state']['rotation'] == {'pitch': 10, 'yaw': expected_yaw, 'roll': -5}
+
+
+def test_teleport_rejects_offset_outside_carla_coordinate_range():
+    import carla
+
+    actor = FakeVehicle()
+    with pytest.raises(RequestError, match='CARLA coordinate range') as exc:
+        apply_teleport(actor, carla, {'x': 3e38, 'y': 0, 'z': 0},
+                       {'pitch': 0, 'yaw': 0, 'roll': 0}, True, longitudinal_offset=3e38)
+    assert exc.value.status_code == 422
+    assert actor.calls == []
 
 
 def test_mailbox_waits_for_simulation_thread():

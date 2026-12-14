@@ -22,6 +22,10 @@ The adapter listens on TCP `127.0.0.1:25002`; the demo controller connects to it
 
 Dispatch reads `GET /health` to discover the active vehicle for video. The response includes `running` and, after the first vehicle snapshot, `actor_id`. Starting the camera requires `running: true`. See the [video manager setup](../video_manager/README.md).
 
+Set `no_buildings` in `config.json` to `true` to remove map obstacles and their collisions, including buildings, walls, fences, guardrails, vegetation, poles, traffic signs, traffic lights, and other props tagged `Static` or `Dynamic` by CARLA. Set it to `false` to restore those objects. Restart the adapter to apply the setting to the current CARLA world.
+
+After restarting the adapter, the offsets in `config.json` apply to each `/vehicle/teleport` request and default to `0.0`. `lateral_offset` and `longitudinal_offset` shift the destination in metres relative to the requested yaw. Positive values shift right and forward, and negative values shift left and backward. `heading_offset` adds degrees to the vehicle's final yaw, with positive values turning right and negative values turning left.
+
 ## UDP state packet
 
 `STATE` contains nine little-endian `float64` values (72 bytes) in this order:

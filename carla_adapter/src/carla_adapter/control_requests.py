@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from queue import Empty, Queue
 from threading import Event, Lock
 from typing import Any
@@ -81,17 +82,34 @@ class ControlMailbox:
             req.done.set()
 
 
-def apply_teleport(actor, carla, position: dict, rotation: dict, reset_physics: bool):
+def apply_teleport(
+    actor, carla, position: dict, rotation: dict, reset_physics: bool, *,
+    lateral_offset: float = 0.0, longitudinal_offset: float = 0.0, heading_offset: float = 0.0,
+):
     """Called only on the simulation thread, with control already locked out."""
+    target_yaw = rotation['yaw']
+    yaw = math.radians(target_yaw)
+    cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+    location = carla.Location(
+        x=position['x'] + (longitudinal_offset * cos_yaw - lateral_offset * sin_yaw),
+        y=position['y'] + (longitudinal_offset * sin_yaw + lateral_offset * cos_yaw),
+        z=position['z'],
+    )
+    if not (math.isfinite(location.x) and math.isfinite(location.y)):
+        raise RequestError(422, 'Teleport destination is outside the CARLA coordinate range')
+    if heading_offset:
+        requested_yaw = math.remainder(target_yaw, 360.0)
+        wrapped_offset = math.remainder(heading_offset, 360.0)
+        target_yaw = math.remainder(requested_yaw + wrapped_offset, 360.0)
+    target = carla.Transform(
+        location,
+        carla.Rotation(pitch=rotation['pitch'], yaw=target_yaw, roll=rotation['roll']),
+    )
     safe = carla.VehicleControl(throttle=0.0, steer=0.0, brake=1.0)
     zero = carla.Vector3D(0.0, 0.0, 0.0)
     actor.apply_control(safe)
     actor.set_target_velocity(zero)
     actor.set_target_angular_velocity(zero)
-    target = carla.Transform(
-        carla.Location(x=position['x'], y=position['y'], z=position['z']),
-        carla.Rotation(pitch=rotation['pitch'], yaw=rotation['yaw'], roll=rotation['roll']),
-    )
     actor.set_transform(target)
     if reset_physics:
         actor.set_target_velocity(zero)

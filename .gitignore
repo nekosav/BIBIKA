@@ -5,3 +5,7 @@ CARLA_0.9.16.tar.gz.1
 __pycache__/
 *.egg-info
 *slprj/
+controller/results/
+controller/report_figures/
+
+*.autosave

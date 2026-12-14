@@ -109,6 +109,27 @@ def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
         world.apply_settings(settings)
         changed = True
 
+        labels = carla.CityObjectLabel
+        obstacle_labels = (
+            labels.Buildings,
+            labels.Walls,
+            labels.Fences,
+            labels.GuardRail,
+            labels.Vegetation,
+            labels.Poles,
+            labels.TrafficSigns,
+            labels.TrafficLight,
+            labels.Static,
+            labels.Dynamic,
+        )
+        obstacle_ids = {
+            obj.id
+            for label in obstacle_labels
+            for obj in world.get_environment_objects(label)
+        }
+        if obstacle_ids:
+            world.enable_environment_objects(obstacle_ids, not cfg.no_buildings)
+
         if cfg.actor_id is not None:
             actor = world.get_actor(cfg.actor_id)
             if actor is None or not actor.type_id.startswith('vehicle.'):
@@ -171,8 +192,11 @@ def run_loop(cfg: Config, shared: Shared, stop: threading.Event):
                     enabled = shared.control_enabled
                 if enabled:
                     raise RequestError(409, 'Call /vehicle/stop before teleport')
-                return apply_teleport(actor, carla, payload['position'],
-                                      payload['rotation'], payload['reset_physics'])
+                return apply_teleport(
+                    actor, carla, payload['position'], payload['rotation'], payload['reset_physics'],
+                    lateral_offset=cfg.lateral_offset, longitudinal_offset=cfg.longitudinal_offset,
+                    heading_offset=cfg.heading_offset,
+                )
             raise RequestError(400, 'Unknown operation')
 
         def pump_requests():

@@ -29,6 +29,10 @@ class Config:
     max_steps: int = 0
     topology_resolution: float = 1.0  # metres between centerline waypoints
     route_resolution: float | None = None  # target metres between Dispatch route points
+    no_buildings: bool = False
+    lateral_offset: float = 0.0  # metres to the right of the teleport heading
+    longitudinal_offset: float = 0.0  # metres forward along the teleport heading
+    heading_offset: float = 0.0  # degrees added to the teleport heading
 
 
 def load_config(filename: str | Path) -> Config:
@@ -64,4 +68,12 @@ def load_config(filename: str | Path) -> Config:
         raise ValueError('Invalid route_max_points')
     if cfg.route_ack_timeout <= 0:
         raise ValueError('route_ack_timeout must be positive')
+    if not isinstance(cfg.no_buildings, bool):
+        raise ValueError('no_buildings must be boolean')
+    for name, unit in (('lateral_offset', 'metres'), ('longitudinal_offset', 'metres'),
+                       ('heading_offset', 'degrees')):
+        value = getattr(cfg, name)
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not -float_info.max <= value <= float_info.max):
+            raise ValueError(f'{name} must be a finite number in {unit}')
     return cfg

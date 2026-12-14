@@ -21,5 +21,9 @@
   "api_port": 8080,
   "max_steps": 0,
   "topology_resolution": 1,
-  "route_resolution": 5
+  "route_resolution": 2.5,
+  "no_buildings": true,
+  "lateral_offset": 0.0,
+  "longitudinal_offset": 0.0,
+  "heading_offset": 0.0
 }
